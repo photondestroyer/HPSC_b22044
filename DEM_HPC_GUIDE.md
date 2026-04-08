@@ -1,112 +1,225 @@
-# DEM Solver: OpenMP Build and HPC Usage Guide
+# DEM Solver: OpenMP Build, Usage, and Optimization Flags Guide
 
-This project contains a 3D Discrete Element Method (DEM) settling solver in `dem_solver.cpp`.
-The code has been updated for cleaner output management and stronger CPU/OpenMP performance.
+This project contains a 3D Discrete Element Method (DEM) solver in `dem_solver.cpp`.
+The solver now supports command-line run modes, analytical verification outputs, and internal profiling.
 
-## 1) Compile for OpenMP and High Performance
+## 1) Build in Terminal
 
-Use `g++` (not `gcc`) so C++ standard library and OpenMP are linked correctly.
+Use `g++` (not `gcc`) so C++ and OpenMP runtime libraries are linked correctly.
 
-```bash
-g++ -O3 -march=native -fopenmp -std=c++17 dem_solver.cpp -o dem_solver_hpc
-```
-
-Recommended flags:
-- `-O3`: Aggressive optimization
-- `-march=native`: CPU-specific vectorization/instruction tuning
-- `-fopenmp`: Enable OpenMP multithreading
-- `-std=c++17`: Required for `std::filesystem`
-
-If your system uses an older GNU toolchain and `std::filesystem` link errors appear, add:
+### Option A: Build with Makefile
 
 ```bash
-g++ -O3 -march=native -fopenmp -std=c++17 dem_solver.cpp -lstdc++fs -o dem_solver_hpc
+make clean
+make
 ```
 
-## 2) Run
+### Option B: Portable release build
 
 ```bash
-./dem_solver_hpc
+g++ -O3 -fopenmp -std=c++17 dem_solver.cpp -o dem_solver
 ```
 
-The simulation parameters are currently configured inside `main()`.
-Key runtime controls include:
-- `params.N`
-- `params.steps`
-- `params.dt`
-- `params.num_threads`
-- `params.output_every`
-- `params.snapshot_every`
-- `params.use_cell_linked_list`
-- `params.cell_size`
-- `params.output_root`
+### Option C: Host-tuned HPC build
 
-## 3) Output Directory Layout
+```bash
+g++ -O3 -march=native -mtune=native -fopenmp -std=c++17 -DNDEBUG dem_solver.cpp -o dem_solver_hpc
+```
 
-All generated results are written under a dedicated root directory:
+### Option D: Host-tuned + link-time optimization
+
+```bash
+g++ -O3 -march=native -mtune=native -flto -fopenmp -std=c++17 -DNDEBUG dem_solver.cpp -o dem_solver_hpc
+```
+
+### Option E: Debug/perf-investigation build
+
+```bash
+g++ -O0 -g -fno-omit-frame-pointer -fopenmp -std=c++17 dem_solver.cpp -o dem_solver_dbg
+```
+
+If older toolchains show `std::filesystem` linker errors:
+
+```bash
+g++ -O3 -fopenmp -std=c++17 dem_solver.cpp -lstdc++fs -o dem_solver
+```
+
+## 2) Optimization Flag Reference (Compile-Time)
+
+- `-O3`: aggressive compiler optimization
+- `-march=native`: enable CPU-specific ISA/vector instructions
+- `-mtune=native`: tune scheduling/latency for local CPU
+- `-fopenmp`: enable OpenMP multithreading
+- `-flto`: link-time optimization across translation units
+- `-DNDEBUG`: disable debug assertions in release builds
+- `-fno-omit-frame-pointer`: easier profiling stack traces
+
+Optional aggressive flags (validate numerics before submission):
+- `-ffast-math`: faster floating-point transforms, can change numerical behavior
+- `-funroll-loops`: may improve hot loops on some CPUs
+
+Useful diagnostics flags while tuning:
+- `-fopt-info-vec-optimized`: report vectorized loops
+- `-fopt-info-vec-missed`: report loops that failed to vectorize
+
+## 3) CLI Usage in Terminal
+
+Show all options:
+
+```bash
+./dem_solver --help
+```
+
+Main modes:
+- `settling`
+- `free-fall`
+- `constant-velocity`
+- `bounce`
+- `free-fall-dt-sweep`
+
+Common runtime controls from terminal:
+- `--N`
+- `--num-threads`
+- `--steps`
+- `--dt`
+- `--t-final`
+- `--output-every`
+- `--snapshot-every`
+- `--output-root`
+- `--use-cell-list` / `--no-cell-list`
+- `--cell-size`
+
+## 4) Assignment-Oriented Run Commands
+
+### Verification test 1: free fall (N=1, gravity enabled)
+
+```bash
+./dem_solver --mode free-fall --dt 1e-4 --t-final 0.2 --output-root results/free_fall
+```
+
+### Verification test 2: constant velocity (N=1, gravity disabled)
+
+```bash
+./dem_solver --mode constant-velocity --dt 1e-4 --t-final 0.2 --output-root results/constant_velocity
+```
+
+### Verification test 3: bounce on bottom wall (N=1)
+
+```bash
+./dem_solver --mode bounce --dt 1e-4 --t-final 1.2 --output-root results/bounce
+```
+
+### Error vs timestep data for free fall
+
+```bash
+./dem_solver --mode free-fall-dt-sweep --dt-list 1e-3,5e-4,2.5e-4,1.25e-4 --t-final 0.2 --output-root results/free_fall_dt_sweep
+```
+
+### Neighbor-search candidate pairs comparison
+
+Cell list:
+
+```bash
+./dem_solver --mode settling --N 1000 --steps 2000 --num-threads 8 --use-cell-list 1 --output-root results/pairs_cell
+```
+
+All pairs:
+
+```bash
+./dem_solver --mode settling --N 1000 --steps 2000 --num-threads 8 --no-cell-list --output-root results/pairs_all
+```
+
+## 5) Runtime Optimization Flags and Environment Variables
+
+Set OpenMP behavior explicitly in terminal:
+
+```bash
+export OMP_NUM_THREADS=16
+export OMP_PROC_BIND=close
+export OMP_PLACES=cores
+export OMP_DYNAMIC=false
+export OMP_SCHEDULE=static
+./dem_solver --mode settling --N 5000 --steps 20000 --output-every 500 --snapshot-every 0 --output-root results/production
+```
+
+Notes:
+- `OMP_PROC_BIND=close` is usually good for cache locality
+- `OMP_PROC_BIND=spread` can help on some many-core systems
+- `OMP_DYNAMIC=false` avoids runtime thread-count changes
+
+Optional GNU affinity control:
+
+```bash
+export GOMP_CPU_AFFINITY="0-15"
+```
+
+NUMA-aware launch (if available):
+
+```bash
+numactl --cpunodebind=0 --membind=0 ./dem_solver --mode settling --N 5000 --num-threads 16 --steps 20000 --output-root results/numa_node0
+```
+
+## 6) Automation for Scaling Studies (Sections 10 and 14)
+
+Example bash loop for `N = 200, 1000, 5000` and multiple thread counts:
+
+```bash
+for n in 200 1000 5000; do
+  for t in 1 2 4 8 16; do
+    out="results/scaling/N${n}_T${t}"
+    /usr/bin/time -f "N=${n},T=${t},elapsed_s=%e" \
+      ./dem_solver --mode settling --N "${n}" --num-threads "${t}" \
+      --steps 20000 --output-every 500 --snapshot-every 0 --output-root "${out}"
+  done
+done
+```
+
+Use the measured elapsed times to compute:
+- Speedup: `S(p) = T(1) / T(p)`
+- Efficiency: `E(p) = S(p) / p`
+
+## 7) Output and Profiling Data Produced by the Solver
+
+General output layout for each run root:
 
 ```text
-results/
+<output-root>/
   csv/
     dem_diagnostics.csv
-    particles_step_000000.csv
+    particles_step_XXXXXX.csv
     ...
   vtk/
-    particles_step_000000.vtk
+    particles_step_XXXXXX.vtk
     ...
   particles_timeseries.pvd
 ```
 
-Notes:
-- CSV diagnostics and snapshot tables are in `results/csv/`
-- VTK snapshots are in `results/vtk/`
-- ParaView time-series file is `results/particles_timeseries.pvd`
-- The PVD references VTK files using relative paths (`vtk/...`) for portable post-processing
+`dem_diagnostics.csv` includes:
+- `step`
+- `time`
+- `kinetic_energy`
+- `candidate_pairs`
+- `particle0_z`
 
-## 4) Performance-Oriented Features in the Code
+Additional mode-specific CSV files:
+- `free_fall_height_vs_time.csv`
+- `constant_velocity_height_vs_time.csv`
+- `bounce_height_vs_time.csv`
+- `free_fall_analytical_error.csv`
+- `free_fall_error_vs_dt.csv` (from sweep mode)
 
-The current implementation includes several HPC-focused improvements:
+Console profiling summary includes cumulative time in:
+- `reset_forces_with_gravity`
+- `compute_particle_contacts`
+- `compute_wall_contacts`
+- `integrate_particles`
+- total and average candidate pairs examined
 
-1. OpenMP parallel loops
-- Force initialization, contact evaluation, wall contacts, integration, and kinetic energy are parallelized.
+## 8) Post-Processing
 
-2. Reused contact scratch buffers
-- Thread-local force buffers are allocated once and reused each step (`ContactScratch`), avoiding repeated large allocations.
-
-3. Cell-linked list neighbor search
-- Contact search defaults to a cell-linked list, reducing complexity from all-pairs behavior for larger particle counts.
-
-4. Reduced per-contact damping overhead
-- A damping prefactor from restitution is precomputed; per-contact damping then uses only `sqrt(m_eff)`.
-
-5. Fewer memory passes per step
-- Force reset and gravity application are merged into one parallel pass (`reset_forces_with_gravity`).
-
-6. Directory-safe output writes
-- Output directories are created up front via `std::filesystem::create_directories`.
-
-## 5) Practical HPC Tuning Tips
-
-1. Start with CPU binding and thread control
-
-```bash
-export OMP_NUM_THREADS=10
-export OMP_PROC_BIND=close
-export OMP_PLACES=cores
-./dem_solver_hpc
-```
-
-2. Tune cell size for contact search
-- Good first guess: `cell_size` near particle diameter.
-- Too small: many cells and overhead.
-- Too large: too many candidates per cell.
-
-3. Increase `output_every` and `snapshot_every` for production runs
-- Frequent file output can dominate runtime.
-
-4. Verify scaling
-- Test wall-clock time at several thread counts (1, 2, 4, 8, ...).
-
-## 6) Post-Processing
-
-Open `results/particles_timeseries.pvd` in ParaView to visualize the snapshot sequence.
+Open `<output-root>/particles_timeseries.pvd` in ParaView to visualize snapshots.
+Use CSV outputs for publication-quality plots:
+- kinetic energy vs time
+- bouncing particle height vs time
+- free-fall analytical error vs time and error vs timestep
+- speedup and efficiency vs thread count

@@ -1,3 +1,6 @@
 *.csv
 *.vtk
 /results/
+.exe
+*.out
+*pvd
